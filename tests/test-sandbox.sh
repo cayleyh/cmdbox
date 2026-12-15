@@ -270,6 +270,9 @@ for agent_prof in claude opencode codex; do
     "$CMDBOX" --profile "$agent_prof" -- /bin/ls "$USER_HOME"
 done
 
+assert_ok "--profile claude redirects CLAUDE_CODE_TMPDIR to isolated TMPDIR" "$PROJ" \
+  "$CMDBOX" --profile claude -- /bin/sh -c '[ -n "$CLAUDE_CODE_TMPDIR" ] && [ "$CLAUDE_CODE_TMPDIR" = "$TMPDIR" ] && mkdir -p "$CLAUDE_CODE_TMPDIR/claude-$(id -u)"'
+
 echo ""
 echo "=== 5. Guardrails & edge cases ==="
 
