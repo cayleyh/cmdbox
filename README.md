@@ -19,7 +19,7 @@ This installs `cmdbox`, `cmdbox-audit`, `xnetwork`, `xclaude`, `xcodex`, and `xo
 To pull in later local commits:
 
 ```zsh
-brew update && brew reinstall --HEAD local/cmdbox/cmdbox
+brew update && brew reinstall local/cmdbox/cmdbox
 ```
 
 To uninstall:
@@ -28,7 +28,7 @@ To uninstall:
 brew uninstall cmdbox && brew untap local/cmdbox
 ```
 
-*(Tip for active local editing: instead of `brew tap`, you can symlink the tap directory so `brew reinstall --HEAD local/cmdbox/cmdbox` reads commits straight from this folder without needing `brew update`:)*
+*(Tip for active local editing: instead of `brew tap`, you can symlink the tap directory so `brew reinstall local/cmdbox/cmdbox` reads commits straight from this folder without needing `brew update`:)*
 
 ```zsh
 mkdir -p "$(brew --repository)/Library/Taps/local"
