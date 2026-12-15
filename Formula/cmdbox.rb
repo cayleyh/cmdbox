@@ -1,9 +1,9 @@
 class Cmdbox < Formula
   desc "Run CLI programs in a macOS Seatbelt sandbox scoped to the current directory"
   homepage "https://localhost/cmdbox"
-  url "file://#{File.expand_path("..", __dir__)}", using: :git
+  url "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
   version "0.1.0"
-  head "file://#{File.expand_path("..", __dir__)}", using: :git
+  head "file://#{File.expand_path("..", __dir__)}", using: :git, branch: "main"
 
   depends_on :macos
 
