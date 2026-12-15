@@ -48,4 +48,22 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-exec "$SCRIPT_DIR/cmdbox" "${CMDBOX_FLAGS[@]}" -- opencode "$@"
+# OpenCode v2 runs tools in a shared background server by default, which may
+# live outside this sandbox. --standalone starts a private server as a child
+# process instead, so it inherits the sandbox and exits with the session.
+OPENCODE_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --server|--server=*)
+      echo "xopencode: --server is not supported (tools would run outside the sandbox)" >&2
+      exit 2
+      ;;
+    --standalone)
+      ;;
+    *)
+      OPENCODE_ARGS+=("$arg")
+      ;;
+  esac
+done
+
+exec "$SCRIPT_DIR/cmdbox" "${CMDBOX_FLAGS[@]}" -- opencode --standalone "${OPENCODE_ARGS[@]+"${OPENCODE_ARGS[@]}"}"

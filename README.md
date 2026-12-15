@@ -92,6 +92,16 @@ xopencode
 xclaude --clean-env --keep-env ANTHROPIC_API_KEY --resume
 ```
 
+#### OpenCode
+
+OpenCode v2 runs tool calls in a shared background server on `127.0.0.1:49374` by default, which would either escape the sandbox or be reused across directories. To keep each session confined, `xopencode`:
+
+- Always passes `--standalone`, so OpenCode starts a private server as a child process that inherits the sandbox and exits with the session.
+- Rejects `--server <url>`, which would send tool calls to an outside server.
+- Blocks outbound connections to port `49374` in `agent-opencode.sb` as a backstop if the background service is reached some other way.
+
+The port block only covers the default port. If you set a custom port in OpenCode's service config, use `xopencode` rather than `cmdbox --profile opencode -- opencode` directly.
+
 ## Custom Profiles & Commands
 
 You can add your own tool-specific profiles without modifying `cmdbox` itself. Any non-built-in `--profile <name>` is loaded on top of the `default` profile (current directory + isolated `TMPDIR` + read-only OS/Homebrew/toolchains).

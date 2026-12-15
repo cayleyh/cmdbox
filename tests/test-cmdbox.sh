@@ -1,79 +1,11 @@
 #!/usr/bin/env bash
-# test-sandbox.sh — Automated security and functional test suite for cmdbox.
+# test-cmdbox.sh — Security and functional tests for bin/cmdbox.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd -P "$(dirname "$0")" && pwd -P)"
-ROOT_DIR="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
-CMDBOX="$ROOT_DIR/bin/cmdbox"
-CMDBOX_AUDIT="$ROOT_DIR/bin/cmdbox-audit"
-XNETWORK="$ROOT_DIR/bin/xnetwork"
+source "$(cd -P "$(dirname "$0")" && pwd -P)/lib.sh"
 
-PASS=0
-FAIL=0
-SKIP=0
-
-pass() {
-  printf '  [PASS] %s\n' "$1"
-  PASS=$((PASS + 1))
-}
-
-fail() {
-  printf '  [FAIL] %s\n' "$1"
-  FAIL=$((FAIL + 1))
-}
-
-skip() {
-  printf '  [SKIP] %s\n' "$1"
-  SKIP=$((SKIP + 1))
-}
-
-# Create isolated test playground:
-#   $PLAYGROUND/
-#     sibling/secret.txt          <-- canary outside sandbox (MUST NOT be readable)
-#     project/                    <-- normal project workdir
-#     project with spaces/        <-- workdir with spaces
-#     project-symlink -> project  <-- symlinked workdir
-#     host-tmp-canary.txt         <-- canary in outer temp dir
-PLAYGROUND="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/cmdbox-test.XXXXXX")"
-PLAYGROUND="$(cd -P "$PLAYGROUND" && pwd -P)"
-cleanup() {
-  rm -rf -- "$PLAYGROUND"
-}
-trap cleanup EXIT
-
-mkdir -p "$PLAYGROUND/sibling" "$PLAYGROUND/project" "$PLAYGROUND/project with spaces"
-ln -s "$PLAYGROUND/project" "$PLAYGROUND/project-symlink"
-printf 'TOP_SECRET_CANARY_VALUE\n' > "$PLAYGROUND/sibling/secret.txt"
-printf 'HOST_TMP_CANARY\n' > "$PLAYGROUND/host-tmp-canary.txt"
-
-PROJ="$PLAYGROUND/project"
-SIBLING_SECRET="$PLAYGROUND/sibling/secret.txt"
-USER_HOME="$(cd -P "$HOME" && pwd -P)"
-
-assert_ok() {
-  local label="$1"
-  local dir="$2"
-  shift 2
-  if (cd "$dir" && "$@" >/dev/null 2>&1); then
-    pass "$label"
-  else
-    fail "$label"
-  fi
-}
-
-assert_fail() {
-  local label="$1"
-  local dir="$2"
-  shift 2
-  if (cd "$dir" && "$@" >/dev/null 2>&1); then
-    fail "$label (unexpectedly succeeded)"
-  else
-    pass "$label"
-  fi
-}
-
-echo "=== 1. Project directory & isolated TMPDIR ==="
+echo "=== Project directory & isolated TMPDIR ==="
 
 assert_ok "read/write inside WORKDIR and nested subdirs" "$PROJ" \
   "$CMDBOX" -- /bin/sh -c 'mkdir -p a/b && echo hello > a/b/file.txt && [ "$(cat a/b/file.txt)" = "hello" ] && rm -rf a'
@@ -106,7 +38,7 @@ else
 fi
 
 echo ""
-echo "=== 2. Filesystem snooping & write-escape prevention ==="
+echo "=== Filesystem snooping & write-escape prevention ==="
 
 assert_fail "cannot read sibling file via relative .. path" "$PROJ" \
   "$CMDBOX" -- /bin/cat ../sibling/secret.txt
@@ -162,7 +94,7 @@ else
 fi
 
 echo ""
-echo "=== 3. macOS IPC & side-channel blocking ==="
+echo "=== macOS IPC & side-channel blocking ==="
 
 assert_fail "clipboard (pbpaste) blocked" "$PROJ" \
   "$CMDBOX" -- /usr/bin/pbpaste
@@ -213,7 +145,7 @@ else
 fi
 
 echo ""
-echo "=== 4. Flags, profiles, and environment scrubbing ==="
+echo "=== Flags, profiles, and environment scrubbing ==="
 
 # --strict blocks Homebrew & user toolchains
 if [ -d /opt/homebrew ]; then
@@ -260,21 +192,8 @@ else
   fail "--print-profile did not output expected Seatbelt profile"
 fi
 
-# Agent profiles compile and enforce sibling/HOME isolation
-for agent_prof in claude opencode codex; do
-  assert_ok "--profile $agent_prof runs inside WORKDIR" "$PROJ" \
-    "$CMDBOX" --profile "$agent_prof" -- /bin/echo "ok"
-  assert_fail "--profile $agent_prof still blocks sibling secret" "$PROJ" \
-    "$CMDBOX" --profile "$agent_prof" -- /bin/cat "$SIBLING_SECRET"
-  assert_fail "--profile $agent_prof still blocks listing HOME" "$PROJ" \
-    "$CMDBOX" --profile "$agent_prof" -- /bin/ls "$USER_HOME"
-done
-
-assert_ok "--profile claude redirects CLAUDE_CODE_TMPDIR to isolated TMPDIR" "$PROJ" \
-  "$CMDBOX" --profile claude -- /bin/sh -c '[ -n "$CLAUDE_CODE_TMPDIR" ] && [ "$CLAUDE_CODE_TMPDIR" = "$TMPDIR" ] && mkdir -p "$CLAUDE_CODE_TMPDIR/claude-$(id -u)"'
-
 echo ""
-echo "=== 5. Guardrails & edge cases ==="
+echo "=== Guardrails & edge cases ==="
 
 assert_fail "refuses to run in HOME directory" "$USER_HOME" \
   "$CMDBOX" -- /bin/echo nope
@@ -298,7 +217,7 @@ assert_fail "symlinked WORKDIR still blocks sibling secret" "$PLAYGROUND/project
   "$CMDBOX" -- /bin/cat "$SIBLING_SECRET"
 
 echo ""
-echo "=== 6. Real CLI toolchains & cmdbox-audit ==="
+echo "=== Real CLI toolchains ==="
 
 if command -v git >/dev/null 2>&1; then
   assert_ok "git init & status work inside WORKDIR without reading ~/.gitconfig" "$PROJ" \
@@ -322,64 +241,13 @@ else
   skip "python3 test (python3 not found)"
 fi
 
-assert_ok "cmdbox-audit passes in project directory" "$PROJ" \
-  "$CMDBOX_AUDIT"
-
-assert_ok "cmdbox-audit --strict --no-net passes in project directory" "$PROJ" \
-  "$CMDBOX_AUDIT" --strict --no-net
-
 echo ""
-echo "=== 7. xnetwork & Homebrew pkgshare layout ==="
+echo "=== Homebrew pkgshare layout & custom profiles ==="
 
-assert_ok "xnetwork runs CLI commands inside WORKDIR without needing --" "$PROJ" \
-  "$XNETWORK" /bin/sh -c 'echo offline > xnet.txt && [ "$(cat xnet.txt)" = "offline" ] && rm -f xnet.txt'
-
-assert_fail "xnetwork blocks reading sibling secret" "$PROJ" \
-  "$XNETWORK" /bin/cat "$SIBLING_SECRET"
-
-assert_fail "xnetwork blocks listing HOME" "$PROJ" \
-  "$XNETWORK" /bin/ls "$USER_HOME"
-
-if command -v python3 >/dev/null 2>&1; then
-  PY_BIN="$(command -v python3)"
-  assert_fail "xnetwork blocks IP networking" "$PROJ" \
-    "$XNETWORK" "$PY_BIN" -c "import socket; s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.settimeout(2); s.connect(('127.0.0.1', 9))"
-else
-  assert_fail "xnetwork blocks curl outbound network" "$PROJ" \
-    "$XNETWORK" /usr/bin/curl -sS --max-time 2 http://127.0.0.1:9
-fi
-
-if (cd "$PROJ" && "$XNETWORK" --print-profile | grep -q 'network : disabled'); then
-  pass "xnetwork --print-profile confirms network is disabled"
-else
-  fail "xnetwork --print-profile did not report network disabled"
-fi
-
-assert_ok "xnetwork --strict runs core tools in WORKDIR" "$PROJ" \
-  "$XNETWORK" --strict /bin/echo "ok"
-
-assert_fail "xnetwork with no args exits non-zero" "$PROJ" \
-  "$XNETWORK"
-
-# Simulate Homebrew Cellar layout: <cellar>/bin/* + <cellar>/share/cmdbox/profiles/*
-# invoked via symlinks in <brew-bin>/*
-FAKE_CELLAR="$PLAYGROUND/fake-brew/Cellar/cmdbox/0.1.0"
-FAKE_BREW_BIN="$PLAYGROUND/fake-brew/bin"
-mkdir -p "$FAKE_CELLAR/bin" "$FAKE_CELLAR/share/cmdbox" "$FAKE_BREW_BIN"
-cp "$ROOT_DIR/bin/"* "$FAKE_CELLAR/bin/"
-cp -R "$ROOT_DIR/profiles" "$FAKE_CELLAR/share/cmdbox/profiles"
-for b in cmdbox cmdbox-audit xnetwork xclaude xcodex xopencode; do
-  ln -s "$FAKE_CELLAR/bin/$b" "$FAKE_BREW_BIN/$b"
-done
+make_fake_brew
 
 assert_ok "Homebrew symlink + pkgshare layout works for cmdbox" "$PROJ" \
   "$FAKE_BREW_BIN/cmdbox" /bin/echo "cellar ok"
-
-assert_ok "Homebrew symlink + pkgshare layout works for xnetwork" "$PROJ" \
-  "$FAKE_BREW_BIN/xnetwork" /bin/echo "cellar xnet ok"
-
-assert_fail "Homebrew symlink + pkgshare layout enforces sibling confinement" "$PROJ" \
-  "$FAKE_BREW_BIN/xnetwork" /bin/cat "$SIBLING_SECRET"
 
 # Custom user profile via XDG_CONFIG_HOME
 FAKE_XDG="$PLAYGROUND/xdg-config"
@@ -403,6 +271,4 @@ assert_fail "rejects path-traversal profile names" "$PROJ" \
 assert_fail "rejects reserved internal fragment name as profile" "$PROJ" \
   "$CMDBOX" --profile base -- /bin/echo nope
 
-echo ""
-printf 'Summary: %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
-[ "$FAIL" -eq 0 ]
+summary

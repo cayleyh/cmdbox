@@ -15,3 +15,9 @@
   (subpath (string-append (param "HOME") "/.local/share/opencode"))
   (subpath (string-append (param "HOME") "/.local/state/opencode"))
   (subpath (string-append (param "HOME") "/.cache/opencode")))
+
+;; Block the OpenCode v2 background service (default "latest" channel port).
+;; Tools run inside that server, which may have been started outside this
+;; sandbox. bin/xopencode passes --standalone so it is never needed.
+(deny network-outbound
+  (remote tcp "localhost:49374"))
