@@ -1,0 +1,18 @@
+;; network.sb — Outbound/inbound IP networking, DNS, and TLS trust evaluation
+;;
+;; Included by default; omitted when --no-net is passed to bin/cmdbox.
+;; Deliberately does NOT allow com.apple.SecurityServer (Keychain) or arbitrary
+;; Unix domain sockets outside WORKDIR/TMPDIR.
+
+(allow network-outbound (remote ip))
+(allow network-outbound (literal "/private/var/run/mDNSResponder"))
+(allow network-inbound (local ip))
+(allow network-bind (local ip))
+(allow system-socket)
+
+(allow mach-lookup
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.TrustEvaluationAgent")
+  (global-name "com.apple.trustd.agent"))

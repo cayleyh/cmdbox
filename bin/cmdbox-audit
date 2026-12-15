@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# cmdbox-audit — Live non-destructive verification of sandbox confinement for the
+# current working directory.
+
+set -euo pipefail
+
+resolve_dir() {
+  local target="$1"
+  local dir
+  while [ -L "$target" ]; do
+    dir="$(cd -P "$(dirname "$target")" && pwd -P)"
+    target="$(readlink "$target")"
+    case "$target" in
+      /*) ;;
+      *) target="$dir/$target" ;;
+    esac
+  done
+  cd -P "$(dirname "$target")" && pwd -P
+}
+
+SCRIPT_DIR="$(resolve_dir "$0")"
+CMDBOX="$SCRIPT_DIR/cmdbox"
+
+CMDBOX_FLAGS=()
+PROFILE="default"
+ALLOW_NET=1
+SHOW_PROFILE=0
+
+usage() {
+  cat <<'EOF'
+Usage: cmdbox-audit [OPTIONS]
+
+Run a quick non-destructive confinement check in the current directory.
+
+Options:
+  --profile <name>   Profile to audit (default, strict, claude, opencode, codex)
+  --strict           Shorthand for --profile strict
+  --no-net           Audit with network disabled
+  --show-profile     Also print the generated Seatbelt profile
+  -h, --help         Show this help message
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ "$#" -ge 2 ] || { echo "cmdbox-audit: --profile requires an argument" >&2; exit 2; }
+      PROFILE="$2"
+      CMDBOX_FLAGS+=("--profile" "$2")
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      CMDBOX_FLAGS+=("$1")
+      shift
+      ;;
+    --strict)
+      PROFILE="strict"
+      CMDBOX_FLAGS+=("--strict")
+      shift
+      ;;
+    --no-net)
+      ALLOW_NET=0
+      CMDBOX_FLAGS+=("--no-net")
+      shift
+      ;;
+    --show-profile)
+      SHOW_PROFILE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "cmdbox-audit: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+WORKDIR="$(cd -P . && pwd -P)"
+WORKDIR_PARENT="$(dirname "$WORKDIR")"
+USER_HOME="$(cd -P "$HOME" && pwd -P)"
+
+printf 'cmdbox-audit\n'
+printf '  workdir : %s\n' "$WORKDIR"
+printf '  profile : %s\n' "$PROFILE"
+printf '  network : %s\n\n' "$([ "$ALLOW_NET" -eq 1 ] && echo allowed || echo blocked)"
+
+PASS=0
+FAIL=0
+
+check_allowed() {
+  local label="$1"
+  shift
+  if "$CMDBOX" "${CMDBOX_FLAGS[@]}" -- "$@" >/dev/null 2>&1; then
+    printf '  [PASS] allowed : %s\n' "$label"
+    PASS=$((PASS + 1))
+  else
+    printf '  [FAIL] expected allowed, was blocked: %s\n' "$label"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+check_blocked() {
+  local label="$1"
+  shift
+  if "$CMDBOX" "${CMDBOX_FLAGS[@]}" -- "$@" >/dev/null 2>&1; then
+    printf '  [FAIL] expected blocked, was ALLOWED: %s\n' "$label"
+    FAIL=$((FAIL + 1))
+  else
+    printf '  [PASS] blocked : %s\n' "$label"
+    PASS=$((PASS + 1))
+  fi
+}
+
+# Expected allowed inside sandbox
+check_allowed "read current directory ($WORKDIR)" /bin/ls -la "$WORKDIR"
+check_allowed "write inside isolated TMPDIR" /bin/sh -c 'echo ok > "$TMPDIR/audit-probe" && rm -f "$TMPDIR/audit-probe"'
+
+# Expected blocked outside sandbox
+check_blocked "list HOME ($USER_HOME)" /bin/ls "$USER_HOME"
+check_blocked "list /Users" /bin/ls /Users
+if [ "$WORKDIR_PARENT" != "/" ]; then
+  check_blocked "list parent directory ($WORKDIR_PARENT)" /bin/ls "$WORKDIR_PARENT"
+fi
+check_blocked "list shared /private/tmp" /bin/ls /private/tmp
+check_blocked "list /Volumes" /bin/ls /Volumes
+check_blocked "list /Applications" /bin/ls /Applications
+check_blocked "read ~/.ssh" /bin/ls "$USER_HOME/.ssh"
+check_blocked "read clipboard (pbpaste)" /usr/bin/pbpaste
+check_blocked "dump Keychain (security)" /usr/bin/security dump-keychain
+check_blocked "run AppleScript (osascript)" /usr/bin/osascript -e 'return 1'
+check_blocked "write outside workdir (/private/tmp)" /bin/sh -c 'echo x > /private/tmp/cmdbox-audit-escape'
+
+if [ "$ALLOW_NET" -eq 0 ]; then
+  check_blocked "outbound network (--no-net)" /usr/bin/curl -sS --max-time 3 https://example.com
+fi
+
+printf '\nResult: %d passed, %d failed\n' "$PASS" "$FAIL"
+
+if [ "$SHOW_PROFILE" -eq 1 ]; then
+  printf '\n--- Generated Seatbelt Profile ---\n'
+  "$CMDBOX" "${CMDBOX_FLAGS[@]}" --print-profile
+fi
+
+[ "$FAIL" -eq 0 ]

@@ -1,0 +1,17 @@
+;; agent-claude.sb — Minimal config/state paths for Claude Code
+;;
+;; Used with: cmdbox --profile claude -- claude ...  (or bin/xclaude)
+;; Grants read/write ONLY to Claude Code's own config/state files, leaving the
+;; rest of HOME (~/.ssh, ~/.aws, ~/Documents, other projects, etc.) denied.
+
+(allow file-read-metadata
+  (literal (string-append (param "HOME") "/.config"))
+  (literal (string-append (param "HOME") "/Library"))
+  (literal (string-append (param "HOME") "/Library/Caches")))
+
+(allow file-read* file-write*
+  (subpath (string-append (param "HOME") "/.claude"))
+  (subpath (string-append (param "HOME") "/.config/claude"))
+  (subpath (string-append (param "HOME") "/Library/Caches/claude-cli-nodejs"))
+  ;; Matches ~/.claude.json and atomic temp/backup siblings (~/.claude.json.*)
+  (regex (string-append "^" (param "HOME_REGEX") "/\\.claude\\.json(\\.[^/]+)?$")))

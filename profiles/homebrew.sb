@@ -1,0 +1,7 @@
+;; homebrew.sb — Read-only access to Homebrew installations
+;;
+;; Included in the default and agent profiles; omitted under --strict.
+
+(allow file-read*
+  (subpath "/opt/homebrew")
+  (subpath "/usr/local"))

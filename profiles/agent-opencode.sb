@@ -1,0 +1,17 @@
+;; agent-opencode.sb — Minimal config/data/state paths for OpenCode
+;;
+;; Used with: cmdbox --profile opencode -- opencode ...  (or bin/xopencode)
+;; Grants read/write ONLY to OpenCode's XDG config/data/state/cache directories.
+
+(allow file-read-metadata
+  (literal (string-append (param "HOME") "/.config"))
+  (literal (string-append (param "HOME") "/.local"))
+  (literal (string-append (param "HOME") "/.local/share"))
+  (literal (string-append (param "HOME") "/.local/state"))
+  (literal (string-append (param "HOME") "/.cache")))
+
+(allow file-read* file-write*
+  (subpath (string-append (param "HOME") "/.config/opencode"))
+  (subpath (string-append (param "HOME") "/.local/share/opencode"))
+  (subpath (string-append (param "HOME") "/.local/state/opencode"))
+  (subpath (string-append (param "HOME") "/.cache/opencode")))

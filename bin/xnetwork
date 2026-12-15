@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# xnetwork — Run any CLI command confined to the current directory with NO network access.
+#
+# Shorthand for: cmdbox --no-net [OPTIONS] [--] <command> [args...]
+
+set -euo pipefail
+
+resolve_dir() {
+  local target="$1"
+  local dir
+  while [ -L "$target" ]; do
+    dir="$(cd -P "$(dirname "$target")" && pwd -P)"
+    target="$(readlink "$target")"
+    case "$target" in
+      /*) ;;
+      *) target="$dir/$target" ;;
+    esac
+  done
+  cd -P "$(dirname "$target")" && pwd -P
+}
+
+usage() {
+  cat <<'EOF'
+Usage: xnetwork [OPTIONS] [--] <command> [args...]
+
+Run a CLI command in a macOS Seatbelt sandbox confined to the current directory
+and its subdirectories, with ALL network access disabled (no IP, no DNS).
+
+Options:
+  --profile <name>   Select sandbox profile (default, strict, claude, opencode, codex)
+  --strict           Shorthand for --profile strict (minimal macOS OS runtime only)
+  --clean-env        Start with a minimal environment (strips inherited secrets)
+  --keep-env <VAR>   Preserve VAR when using --clean-env (repeatable)
+  --print-profile    Print the generated Seatbelt (.sb) profile and exit
+  -h, --help         Show this help message
+
+Examples:
+  xnetwork python3 script.py
+  xnetwork npm test
+  xnetwork --strict /bin/sh -c 'ls -la'
+  xnetwork --clean-env python3 untrusted.py
+EOF
+}
+
+SCRIPT_DIR="$(resolve_dir "$0")"
+CMDBOX_FLAGS=(--no-net)
+PRINT_PROFILE=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --strict|--clean-env)
+      CMDBOX_FLAGS+=("$1")
+      shift
+      ;;
+    --print-profile)
+      PRINT_PROFILE=1
+      CMDBOX_FLAGS+=("$1")
+      shift
+      ;;
+    --profile)
+      [ "$#" -ge 2 ] || { echo "xnetwork: --profile requires an argument" >&2; exit 2; }
+      CMDBOX_FLAGS+=("$1" "$2")
+      shift 2
+      ;;
+    --profile=*)
+      CMDBOX_FLAGS+=("$1")
+      shift
+      ;;
+    --keep-env)
+      [ "$#" -ge 2 ] || { echo "xnetwork: --keep-env requires a variable name" >&2; exit 2; }
+      CMDBOX_FLAGS+=("$1" "$2")
+      shift 2
+      ;;
+    --keep-env=*)
+      CMDBOX_FLAGS+=("$1")
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "xnetwork: unknown option: $1 (use --help for usage)" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ "$PRINT_PROFILE" -eq 0 ] && [ "$#" -eq 0 ]; then
+  usage >&2
+  exit 2
+fi
+
+if [ "$PRINT_PROFILE" -eq 1 ]; then
+  exec "$SCRIPT_DIR/cmdbox" "${CMDBOX_FLAGS[@]}"
+fi
+
+exec "$SCRIPT_DIR/cmdbox" "${CMDBOX_FLAGS[@]}" -- "$@"

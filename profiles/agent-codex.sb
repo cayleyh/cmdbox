@@ -1,0 +1,11 @@
+;; agent-codex.sb — Minimal config/state paths for Codex CLI
+;;
+;; Used with: cmdbox --profile codex -- codex ...  (or bin/xcodex)
+;; Grants read/write ONLY to Codex's own config/state directories.
+
+(allow file-read-metadata
+  (literal (string-append (param "HOME") "/.config")))
+
+(allow file-read* file-write*
+  (subpath (string-append (param "HOME") "/.codex"))
+  (subpath (string-append (param "HOME") "/.config/codex")))

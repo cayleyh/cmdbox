@@ -1,0 +1,381 @@
+#!/usr/bin/env bash
+# cmdbox — Run a CLI command in a macOS Seatbelt sandbox scoped to the current directory.
+#
+# Filesystem policy:
+#   - Deny-by-default.
+#   - Read/write ONLY inside the canonical current working directory and an
+#     isolated per-invocation temporary directory (auto-removed on exit).
+#   - Strictly read-only access to minimal macOS system libraries/binaries
+#     (plus Homebrew and user-space toolchains unless --strict is set).
+#   - No ad-hoc --ro/--rw path escape flags.
+
+set -euo pipefail
+
+resolve_path() {
+  local target="$1"
+  if [ -d "$target" ]; then
+    (cd -P "$target" && pwd -P)
+    return
+  fi
+  local dir base
+  while [ -L "$target" ]; do
+    dir="$(cd -P "$(dirname "$target")" && pwd -P)"
+    target="$(readlink "$target")"
+    case "$target" in
+      /*) ;;
+      *) target="$dir/$target" ;;
+    esac
+  done
+  dir="$(cd -P "$(dirname "$target")" && pwd -P)"
+  base="$(basename "$target")"
+  printf '%s/%s\n' "$dir" "$base"
+}
+
+SCRIPT_PATH="$(resolve_path "$0")"
+SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
+ROOT_DIR="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
+if [ -d "$ROOT_DIR/share/cmdbox/profiles" ]; then
+  PROFILES_DIR="$ROOT_DIR/share/cmdbox/profiles"
+else
+  PROFILES_DIR="$ROOT_DIR/profiles"
+fi
+
+usage() {
+  cat <<'EOF'
+Usage: cmdbox [OPTIONS] [--] <command> [args...]
+
+Run a CLI command inside a macOS sandbox (sandbox-exec) confined to the current
+directory and its subdirectories.
+
+Options:
+  --profile <name>   Select sandbox profile:
+                       default   Current dir + OS + Homebrew + read-only toolchains (default)
+                       strict    Current dir + minimal macOS OS runtime only
+                       claude    default + Claude Code config/state paths
+                       opencode  default + OpenCode config/data/state paths
+                       codex     default + Codex CLI config/state paths
+                       <custom>  default + profiles/<name>.sb (or agent-<name>.sb)
+                                 or ~/.config/cmdbox/profiles/<name>.sb
+  --strict           Shorthand for --profile strict
+  --no-net           Disable all network access (IP and DNS)
+  --clean-env        Start with a minimal environment (strips inherited secrets)
+  --keep-env <VAR>   Preserve VAR when using --clean-env (repeatable)
+  --print-profile    Print the generated Seatbelt (.sb) profile and exit
+  -h, --help         Show this help message
+
+Examples:
+  cmdbox npm test
+  cmdbox --no-net python3 script.py
+  cmdbox --strict --no-net /bin/sh -c 'ls -la'
+  cmdbox --clean-env --keep-env ANTHROPIC_API_KEY --profile claude claude
+  cmdbox --print-profile
+EOF
+}
+
+die() {
+  printf 'cmdbox: error: %s\n' "$*" >&2
+  exit 1
+}
+
+# Validate that a path contains no CR/LF characters before embedding in Scheme
+check_no_newlines() {
+  local val="$1"
+  local nl=$'\n'
+  local cr=$'\r'
+  case "$val" in
+    *"$nl"*|*"$cr"*)
+      die "Path contains unsupported newline characters"
+      ;;
+  esac
+}
+
+# Escape a string for a Seatbelt (TinyScheme) double-quoted literal
+scheme_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "$s"
+}
+
+# Escape a string for a POSIX Extended Regular Expression (ERE)
+ere_escape() {
+  local s="$1"
+  # Escape backslash first, then POSIX ERE metacharacters
+  s="$(printf '%s' "$s" | /usr/bin/sed 's/[\\.[(*+?^$|{]/\\&/g; s/\]/\\]/g; s/)/\\)/g; s/}/\\}/g')"
+  printf '%s' "$s"
+}
+
+# Append all strict ancestor directories (excluding "/") of $1 to ANCESTORS
+ANCESTORS=()
+add_ancestor_unique() {
+  local cand="$1"
+  local existing
+  for existing in "${ANCESTORS[@]+"${ANCESTORS[@]}"}"; do
+    if [ "$existing" = "$cand" ]; then
+      return 0
+    fi
+  done
+  ANCESTORS+=("$cand")
+}
+
+collect_ancestors() {
+  local p="$1"
+  local cur="$p"
+  while [ "$cur" != "/" ] && [ "$cur" != "." ] && [ -n "$cur" ]; do
+    cur="$(dirname "$cur")"
+    if [ "$cur" = "/" ]; then
+      break
+    fi
+    add_ancestor_unique "$cur"
+  done
+}
+
+# Defaults
+PROFILE="default"
+ALLOW_NET=1
+CLEAN_ENV=0
+PRINT_PROFILE=0
+KEEP_ENV_VARS=()
+
+# Parse flags
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ "$#" -ge 2 ] || die "--profile requires an argument"
+      PROFILE="$2"
+      shift 2
+      ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      shift
+      ;;
+    --strict)
+      PROFILE="strict"
+      shift
+      ;;
+    --no-net)
+      ALLOW_NET=0
+      shift
+      ;;
+    --clean-env)
+      CLEAN_ENV=1
+      shift
+      ;;
+    --keep-env)
+      [ "$#" -ge 2 ] || die "--keep-env requires a variable name"
+      KEEP_ENV_VARS+=("$2")
+      shift 2
+      ;;
+    --keep-env=*)
+      KEEP_ENV_VARS+=("${1#--keep-env=}")
+      shift
+      ;;
+    --print-profile)
+      PRINT_PROFILE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      die "Unknown option: $1 (use --help for usage)"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+# Resolve extra profile file for non-built-in profiles (e.g. claude, opencode, codex, or custom)
+EXTRA_PROFILE_FILE=""
+case "$PROFILE" in
+  default|strict) ;;
+  base|network|homebrew|toolchains)
+    die "'$PROFILE' is a reserved internal profile fragment, not a standalone profile"
+    ;;
+  *)
+    case "$PROFILE" in
+      ""|*[!A-Za-z0-9_-]*)
+        die "Invalid profile name '$PROFILE' (use only letters, digits, '-' and '_')"
+        ;;
+    esac
+    USER_PROFILES_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/cmdbox/profiles"
+    if [ -f "$PROFILES_DIR/agent-$PROFILE.sb" ]; then
+      EXTRA_PROFILE_FILE="$PROFILES_DIR/agent-$PROFILE.sb"
+    elif [ -f "$PROFILES_DIR/$PROFILE.sb" ]; then
+      EXTRA_PROFILE_FILE="$PROFILES_DIR/$PROFILE.sb"
+    elif [ -f "$USER_PROFILES_DIR/$PROFILE.sb" ]; then
+      EXTRA_PROFILE_FILE="$USER_PROFILES_DIR/$PROFILE.sb"
+    else
+      die "Unknown profile '$PROFILE' (checked $PROFILES_DIR and $USER_PROFILES_DIR)"
+    fi
+    ;;
+esac
+
+if [ "$PRINT_PROFILE" -eq 0 ] && [ "$#" -eq 0 ]; then
+  usage >&2
+  exit 2
+fi
+
+if [ ! -x /usr/bin/sandbox-exec ]; then
+  die "/usr/bin/sandbox-exec not found (this tool requires macOS)"
+fi
+
+if [ ! -f "$PROFILES_DIR/base.sb" ]; then
+  die "Missing base profile at $PROFILES_DIR/base.sb"
+fi
+
+# Canonicalize WORKDIR and HOME
+WORKDIR="$(cd -P . && pwd -P)"
+USER_HOME="$(cd -P "${HOME:?HOME is not set}" && pwd -P)"
+check_no_newlines "$WORKDIR"
+check_no_newlines "$USER_HOME"
+
+# Safety guardrail: refuse dangerous broad directories
+case "$WORKDIR" in
+  /|/Users|/Volumes|/Applications|/System|/Library|/private|/private/tmp|/private/var|/tmp|/var)
+    die "Refusing to run sandbox in broad system directory '$WORKDIR'. cd into a specific project directory first."
+    ;;
+esac
+
+if [ "$WORKDIR" = "$USER_HOME" ]; then
+  die "Refusing to run sandbox in your home directory ('$USER_HOME'). cd into a specific project directory first."
+fi
+
+# Create isolated per-invocation temp directory and separate profile file
+HOST_TMP_BASE="${TMPDIR:-/tmp}"
+HOST_TMP_BASE="${HOST_TMP_BASE%/}"
+
+SANDBOX_TMPDIR=""
+PROFILE_FILE=""
+cleanup() {
+  if [ -n "$SANDBOX_TMPDIR" ] && [ -d "$SANDBOX_TMPDIR" ]; then
+    rm -rf -- "$SANDBOX_TMPDIR"
+  fi
+  if [ -n "$PROFILE_FILE" ] && [ -f "$PROFILE_FILE" ]; then
+    rm -f -- "$PROFILE_FILE"
+  fi
+}
+trap cleanup EXIT
+
+SANDBOX_TMPDIR="$(/usr/bin/mktemp -d "$HOST_TMP_BASE/cmdbox-tmp.XXXXXX")"
+SANDBOX_TMPDIR="$(cd -P "$SANDBOX_TMPDIR" && pwd -P)"
+check_no_newlines "$SANDBOX_TMPDIR"
+mkdir -p "$SANDBOX_TMPDIR/cache"
+
+PROFILE_FILE="$(/usr/bin/mktemp "$HOST_TMP_BASE/cmdbox-profile.XXXXXX")"
+
+# Collect exact ancestor directories for metadata-only stat() traversal
+collect_ancestors "$WORKDIR"
+collect_ancestors "$SANDBOX_TMPDIR"
+
+USE_HOME_PATHS=0
+if [ "$PROFILE" != "strict" ]; then
+  USE_HOME_PATHS=1
+  collect_ancestors "$USER_HOME"
+  add_ancestor_unique "$USER_HOME"
+fi
+
+# Assemble the effective Seatbelt profile
+{
+  printf ';; Generated by cmdbox\n'
+  printf ';;   profile : %s\n' "$PROFILE"
+  printf ';;   network : %s\n' "$([ "$ALLOW_NET" -eq 1 ] && echo enabled || echo disabled)"
+  printf ';;   workdir : %s\n' "$WORKDIR"
+  printf ';;   tmpdir  : %s\n\n' "$SANDBOX_TMPDIR"
+
+  cat "$PROFILES_DIR/base.sb"
+
+  printf '\n;; Dynamically generated exact ancestor metadata traversal (no directory listing)\n'
+  if [ "${#ANCESTORS[@]}" -gt 0 ]; then
+    printf '(allow file-read-metadata\n'
+    for anc in "${ANCESTORS[@]}"; do
+      printf '  (literal "%s")\n' "$(scheme_escape "$anc")"
+    done
+    printf ')\n'
+  fi
+
+  if [ "$ALLOW_NET" -eq 1 ]; then
+    printf '\n'
+    cat "$PROFILES_DIR/network.sb"
+  fi
+
+  if [ "$PROFILE" != "strict" ]; then
+    printf '\n'
+    cat "$PROFILES_DIR/homebrew.sb"
+    printf '\n'
+    cat "$PROFILES_DIR/toolchains.sb"
+  fi
+
+  if [ -n "$EXTRA_PROFILE_FILE" ]; then
+    printf '\n;; Profile fragment: %s\n' "$EXTRA_PROFILE_FILE"
+    cat "$EXTRA_PROFILE_FILE"
+  fi
+} > "$PROFILE_FILE"
+
+if [ "$PRINT_PROFILE" -eq 1 ]; then
+  cat "$PROFILE_FILE"
+  exit 0
+fi
+
+# Build sandboxed environment
+WORKDIR_PARENT="$(dirname "$WORKDIR")"
+HOME_REGEX="$(ere_escape "$USER_HOME")"
+
+ENV_CMD=(/usr/bin/env)
+if [ "$CLEAN_ENV" -eq 1 ]; then
+  ENV_CMD+=(-i)
+  SAFE_DEFAULT_VARS=(PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LC_ALL LC_CTYPE)
+  for v in "${SAFE_DEFAULT_VARS[@]}"; do
+    if [ "${!v+set}" = "set" ]; then
+      ENV_CMD+=("${v}=${!v}")
+    fi
+  done
+  for v in "${KEEP_ENV_VARS[@]+"${KEEP_ENV_VARS[@]}"}"; do
+    if [ "${!v+set}" = "set" ]; then
+      ENV_CMD+=("${v}=${!v}")
+    fi
+  done
+fi
+
+# Redirect temp, git ceiling/global config, and package manager caches into SANDBOX_TMPDIR
+ENV_CMD+=(
+  "TMPDIR=$SANDBOX_TMPDIR"
+  "TEMP=$SANDBOX_TMPDIR"
+  "TMP=$SANDBOX_TMPDIR"
+  "GIT_CEILING_DIRECTORIES=$WORKDIR_PARENT"
+  "XDG_CACHE_HOME=$SANDBOX_TMPDIR/cache"
+  "npm_config_cache=$SANDBOX_TMPDIR/cache/npm"
+  "PIP_CACHE_DIR=$SANDBOX_TMPDIR/cache/pip"
+  "UV_CACHE_DIR=$SANDBOX_TMPDIR/cache/uv"
+  "GOCACHE=$SANDBOX_TMPDIR/cache/go-build"
+  "GOMODCACHE=$SANDBOX_TMPDIR/cache/go-mod"
+  "CMDBOX_SANDBOX=1"
+  "CMDBOX_PROFILE=$PROFILE"
+  "CMDBOX_WORKDIR=$WORKDIR"
+)
+
+# Prevent git from failing when attempting to read denied ~/.gitconfig
+if [ -z "${GIT_CONFIG_GLOBAL:-}" ]; then
+  ENV_CMD+=("GIT_CONFIG_GLOBAL=/dev/null")
+fi
+
+# Execute inside macOS Seatbelt sandbox, preserving exit status
+set +e
+/usr/bin/sandbox-exec \
+  -f "$PROFILE_FILE" \
+  -D "WORKDIR=$WORKDIR" \
+  -D "TMPDIR=$SANDBOX_TMPDIR" \
+  -D "HOME=$USER_HOME" \
+  -D "HOME_REGEX=$HOME_REGEX" \
+  "${ENV_CMD[@]}" \
+  "$@"
+rc=$?
+set -e
+
+exit "$rc"

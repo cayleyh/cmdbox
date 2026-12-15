@@ -1,0 +1,111 @@
+;; base.sb — Core deny-by-default Seatbelt profile for cmdbox
+;;
+;; Guarantees:
+;;   - Everything is denied unless explicitly listed below.
+;;   - Read/write filesystem access is restricted to WORKDIR and an isolated
+;;     per-invocation TMPDIR.
+;;   - Ancestor directories of WORKDIR and TMPDIR receive ONLY file-read-metadata
+;;     (stat traversal), dynamically appended by bin/cmdbox. They cannot be listed
+;;     or read.
+;;   - IPC/Mach access excludes Keychain (SecurityServer), Clipboard (pasteboard),
+;;     Spotlight (metadata.mds), and LaunchServices.
+
+(version 1)
+(deny default)
+
+;; Process lifecycle — confined to processes within this same sandbox
+(allow process-exec)
+(allow process-fork)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow mach-priv-task-port (target self))
+(allow sysctl-read)
+(allow pseudo-tty)
+
+;; Minimal /dev access for interactive CLI and TUI tools
+(allow file-read* file-write*
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/tty")
+  (literal "/dev/ptmx")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/ttys[0-9]+$"))
+
+(allow file-read*
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/autofs_nowait")
+  (literal "/dev/fd")
+  (subpath "/dev/fd"))
+
+(allow file-ioctl
+  (literal "/dev/tty")
+  (literal "/dev/ptmx")
+  (regex #"^/dev/ttys[0-9]+$"))
+
+;; Minimal read-only macOS system runtime
+;; Note: (literal "/") is required by dyld/libSystem startup on macOS.
+(allow file-read*
+  (literal "/")
+  (subpath "/System/Library")
+  (subpath "/System/Cryptexes")
+  (subpath "/System/Volumes/Preboot/Cryptexes")
+  (subpath "/usr/lib")
+  (subpath "/usr/bin")
+  (subpath "/usr/sbin")
+  (subpath "/usr/share")
+  (subpath "/usr/libexec")
+  (subpath "/bin")
+  (subpath "/sbin")
+  (subpath "/Library/Apple")
+  (subpath "/Library/Developer/CommandLineTools")
+  (subpath "/Library/Preferences/Logging")
+  (subpath "/private/etc/ssl")
+  (literal "/private/etc/hosts")
+  (literal "/private/etc/resolv.conf")
+  (literal "/private/var/run/resolv.conf")
+  (literal "/private/etc/localtime")
+  (subpath "/private/var/db/timezone")
+  (literal "/private/var/select/sh")
+  (literal "/private/etc/protocols")
+  (literal "/private/etc/services"))
+
+;; Metadata traversal on standard macOS root symlinks and system directories
+(allow file-read-metadata
+  (literal "/etc")
+  (literal "/var")
+  (literal "/tmp")
+  (literal "/private")
+  (literal "/private/etc")
+  (literal "/private/var")
+  (literal "/private/var/run")
+  (literal "/private/var/db")
+  (literal "/private/var/select")
+  (literal "/System")
+  (literal "/Library")
+  (literal "/Library/Developer")
+  (literal "/Library/Preferences")
+  (literal "/usr")
+  (literal "/dev")
+  (literal "/opt"))
+
+;; Minimal safe Mach IPC & shared memory for basic OS runtime services
+(allow mach-lookup
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.opendirectoryd.libinfo"))
+
+(allow ipc-posix-shm-read-data
+  (ipc-posix-name "apple.shm.notification_center"))
+
+;; Project working directory and isolated per-run temp directory (read/write)
+(allow file-read* file-write*
+  (subpath (param "WORKDIR"))
+  (subpath (param "TMPDIR")))
+
+;; Local Unix domain sockets confined strictly to WORKDIR and TMPDIR
+;; (prevents connecting to ssh-agent, Docker daemon, or other host sockets)
+(allow network*
+  (subpath (param "WORKDIR"))
+  (subpath (param "TMPDIR")))
